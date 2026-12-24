@@ -35,6 +35,36 @@ For example, you can declare that an application should have three replicas. Kub
 
 A Kubernetes cluster consists of a **control plane** and one or more **worker nodes**. In a local k3d environment, these components run inside Docker containers, but the logical architecture is the same.
 
+### Architecture diagram
+
+```mermaid
+flowchart TB
+    U["You / kubectl / k9s"] --> API["kube-apiserver"]
+    subgraph CP["Control plane"]
+      API <--> ETCD[("etcd: cluster state")]
+      SCH["kube-scheduler"]
+      CM["kube-controller-manager"]
+      API <--> SCH
+      API <--> CM
+    end
+    subgraph W1["Worker node"]
+      KL1["kubelet"] --> CR1["Container runtime"]
+      KP1["kube-proxy / service networking"]
+      CR1 --> P1["Application Pods"]
+    end
+    subgraph W2["Worker node"]
+      KL2["kubelet"] --> CR2["Container runtime"]
+      KP2["kube-proxy / service networking"]
+      CR2 --> P2["Application Pods"]
+    end
+    API <--> KL1
+    API <--> KL2
+    API --> KP1
+    API --> KP2
+```
+
+The diagram is conceptual: controllers and the scheduler watch API objects, and the kubelet works on Pods assigned to its node. Some Kubernetes distributions use a different networking implementation or omit kube-proxy.
+
 ### 2.1 Control plane
 
 The control plane manages the cluster.
@@ -80,6 +110,23 @@ At a high level:
 7. The kubelet on each selected node observes its assigned Pods and asks the container runtime to start their containers.
 8. Kubernetes controllers continue reconciling the observed state against the desired state.
 
+### Deployment creation flow
+
+```mermaid
+flowchart TD
+    A["kubectl apply -f deployment.yaml"] --> B["API server validates request"]
+    B --> C[("Persist Deployment in etcd")]
+    C --> D["Deployment controller"]
+    D --> E["Creates / updates ReplicaSet"]
+    E --> F["ReplicaSet controller creates Pod objects"]
+    F --> G["Scheduler assigns Pods to nodes"]
+    G --> H["kubelet observes assigned Pods"]
+    H --> I["Container runtime starts containers"]
+    I --> J["Pod becomes Running / Ready when checks pass"]
+```
+
+The arrows show the broad flow of object creation and node execution, not a single synchronous call chain.
+
 This process is **asynchronous**. The command submitting an object does not mean that the application is already ready to serve traffic.
 
 ## 3. Core Kubernetes objects
@@ -107,6 +154,16 @@ Deployment: nginx
             +-- Pod: nginx-<generated-suffix>-<generated-suffix>
 ~~~
 
+### Resource ownership diagram
+
+```mermaid
+flowchart TD
+    D["Deployment: nginx"] --> R["ReplicaSet"]
+    R --> P1["Pod 1"]
+    R --> P2["Pod 2"]
+    R --> P3["Pod 3"]
+```
+
 You usually manage stateless application replicas through Deployments rather than creating individual Pods manually.
 
 ## 4. Desired state and reconciliation
@@ -119,6 +176,20 @@ Example desired state:
 - Replicas: 3
 
 If one Pod is deleted, the ReplicaSet observes that fewer than three matching Pods exist and creates a replacement. If a container exits, the kubelet and applicable workload controllers work to restore the declared state.
+
+### Reconciliation loop
+
+```mermaid
+flowchart TD
+    A["Desired state: 3 replicas"] --> C["Controller observes resources"]
+    B["Actual state: 2 replicas"] --> C
+    C --> D{"Do they match?"}
+    D -- "No" --> E["Take corrective action: create a Pod"]
+    E --> F["Actual state moves towards 3 replicas"]
+    F --> C
+    D -- "Yes" --> G["Keep watching for changes"]
+    G --> C
+```
 
 This repeated process is called **reconciliation**.
 
